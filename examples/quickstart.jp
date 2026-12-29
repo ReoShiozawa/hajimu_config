@@ -1,0 +1,7 @@
+取り込む "hajimu_config" として C
+変数 settings = {"server": {"host": "localhost", "port": 8080}}
+if is_null(C["保存"]("example.toml", settings)):
+    throw C["エラー"]()
+end
+変数 loaded = C["読む"]("example.toml")
+表示(loaded["server"]["host"])

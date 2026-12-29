@@ -1,0 +1,15 @@
+{
+  "schema_version": 2,
+  "name": "hajimu_config",
+  "version": "0.1.0",
+  "description": "設定ファイルの読み書き",
+  "author": "Reo Shiozawa",
+  "license": "MIT",
+  "language": "C++17",
+  "entry": "hajimu_config.hjp",
+  "platforms": [
+    "macos"
+  ],
+  "dependencies": {},
+  "build": "make"
+}
