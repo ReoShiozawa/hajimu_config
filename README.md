@@ -2,7 +2,7 @@
 
 ## 公式パッケージの導入
 
-v0.1.0 は macOS arm64 向けです。はじむ v1.6.0 で検証しています。
+v0.1.1 の対象は macOS arm64、Linux x64（Ubuntu 24.04）、Windows x64（MSYS2 UCRT64）です。はじむ v1.6.0 を使用します。
 新しいプロジェクトでは最初に `nihongo pkg init` を実行します。
 
 ```sh
@@ -19,9 +19,20 @@ Python 3 はテストの起動・結果検証専用で、利用時は不要で�
 失敗は null。直後に `エラー / last_error()` で説明、
 `エラー情報 / error_info()` で詳細配列を取得できます。次の通常操作で消えます。
 
-ビルドには既存の libyaml のヘッダーと静的ライブラリが必要です。
-標準の探索先は /opt/homebrew または /usr/local。別配置では
-`make YAML_PREFIX=/path/to/prefix`。toml++ と nlohmann/json は同梱です。
+## ビルド依存
+
+toml++ と nlohmann/json は同梱です。libyaml は次の構成を使います。
+
+- macOS: Homebrew の libyaml（静的）。/opt/homebrew または /usr/local。
+- Ubuntu 24.04: g++、make、libyaml-dev。実行時は libyaml-0-2。
+- MSYS2 UCRT64: make、mingw-w64-ucrt-x86_64-gcc、mingw-w64-ucrt-x86_64-libyaml。
+  `-lyaml` で動的リンクします。配布時は同じ UCRT64 パッケージの
+  `/ucrt64/bin/libyaml.dll` をはじむ実行ファイルと同じディレクトリに置くか、
+  信頼できる DLL 配置先を PATH に追加してください。
+
+macOS と Windows の別配置は `make YAML_PREFIX=/path/to/prefix`。
+Windows のテストは mingw-w64-ucrt-x86_64-python を使い、
+`make test HAJIMU=C:/path/to/hajimu.exe` を UCRT64 シェルで実行します。
 
 ```text
 取り込む "hajimu_config" として C
@@ -51,10 +62,11 @@ UTF-8、最大8 MiB、NUL不可。重複キーはエラー。保存は同じデ�
 初期設定の作成には `C["新規保存"](".env", {"MODE":"local"})`、
 複数文書には `C["write_new"]("初期.yaml", "yaml-all", docs)` を使えます。
 成功は真、既存ファイルや作成失敗は null。新規保存は同期済み一時ファイルを
-ハードリンクで公開するので、同時作成でも後続の保存は先行ファイルを置換しません。
-ハードリンク非対応の保存先では失敗します。
+POSIX ではハードリンク、Windows では置換なしの MoveFileExW で公開するので、
+同時作成でも後続の保存は先行ファイルを置換しません。
 
-信頼できる親ディレクトリを使用してください。新しいファイルのモードは最大0600。
+信頼できる親ディレクトリを使用してください。POSIX では新規ファイルは最大0600、
+Windows では保存先ディレクトリの ACL でアクセスを制限してください。
 通常保存でも保存先自身がシンボリックリンク・FIFO・ディレクトリなら拒否します。
 読込時はリンクをたどり、開いた実体が通常ファイルであることとサイズを確認します。
 YAMLで整数として読み込める範囲は ±9007199254740991 です。長いIDは

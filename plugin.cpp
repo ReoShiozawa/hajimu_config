@@ -36,11 +36,16 @@ Value result(const Json& j){
     v.type=VALUE_DICT;
     auto& d=v.dict;
     d.capacity=max(4,int(j.size()));
+#if defined(_WIN32) && !defined(HAJIMU_HOST_UCRT)
+    d.keys=static_cast<char**>(hostAllocate(size_t(d.capacity)*sizeof(char*)));
+    d.values=static_cast<Value*>(hostAllocate(size_t(d.capacity)*sizeof(Value)));
+#else
     d.keys=static_cast<char**>(calloc(d.capacity,sizeof(char*)));
     d.values=static_cast<Value*>(calloc(d.capacity,sizeof(Value)));
+#endif
     check(d.keys && d.values,"メモリ不足");
     for(auto& [k,x]:j.items()){
-        d.keys[d.length]=strdup(k.c_str());
+        d.keys[d.length]=textValue(k).string.data;
         check(d.keys[d.length],"メモリ不足");
         d.values[d.length++]=result(x);
     }
@@ -132,9 +137,9 @@ string formatName(string s){
 }
 string infer(const string& path){
     auto p=fs::u8path(path);
-    auto name=p.filename().string();
+    auto name=p.filename().u8string();
     if(name==".env" || name.rfind(".env.",0)==0) return "env";
-    return formatName(p.extension().string());
+    return formatName(p.extension().u8string());
 }
 Value decode(const string& fmt,string s){
     check(s.size()<=maxSize && s.find('\0')==string::npos,"8 MiB超過またはNUL");
@@ -176,13 +181,23 @@ Value loadFile(int n,Args a){
     string path=str(a[0]);
     string fmt=n==1?infer(path):formatName(str(a[1]));
     // Validate the actual descriptor as well as the path before reading.
-    check(fs::is_regular_file(path),"通常ファイルが必要です");
+    check(fs::is_regular_file(fs::u8path(path)),"通常ファイルが必要です");
+#ifdef _WIN32
+    int fd=_wopen(fs::u8path(path).c_str(),_O_RDONLY|_O_BINARY|_O_NOINHERIT);
+#else
     int fd=::open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOCTTY);
+#endif
     check(fd>=0,"開けません");
     struct Close { int fd; ~Close(){::close(fd);} } guard{fd};
+#ifdef _WIN32
+    struct _stat64 st{};
+    check(!_fstat64(fd,&st) && (st.st_mode&_S_IFMT)==_S_IFREG && st.st_size>=0 &&
+          uint64_t(st.st_size)<=maxSize,"通常ファイルが必要です (8 MiB以下)");
+#else
     struct stat st{};
     check(!fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_size>=0 &&
           uint64_t(st.st_size)<=maxSize,"通常ファイルが必要です (8 MiB以下)");
+#endif
     string s;
     char buf[16384];
     for(;;){
@@ -199,13 +214,13 @@ template<bool replace>
 Value saveFile(int n,Args a){
     string path=str(a[0]);
     string fmt=n==2?infer(path):formatName(str(a[1]));
-    auto status=fs::symlink_status(path);
+    auto status=fs::symlink_status(fs::u8path(path));
     check(!fs::exists(status) || (replace && fs::is_regular_file(status)),
           replace?"通常ファイル以外は置換できません":"保存先が既に存在します");
     auto data=encode(fmt,a[n-1]);
     Output out(path);
     out.append(data.data(),data.size());
-    // finish(false) publishes by link, so a concurrent creator cannot be overwritten.
+    // Publish without replacement even if another writer created the target.
     return out.finish(replace);
 }
 }

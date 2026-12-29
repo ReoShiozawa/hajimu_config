@@ -7,7 +7,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 
 root = Path(__file__).resolve().parents[1]
-exe = Path(sys.argv[1]).resolve()
+exe = Path(sys.argv[1]).resolve().as_posix()
 package = "hajimu_config"
 
 
@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory(dir=root) as folder:
     (work / ".env.local").write_bytes(b"\xef\xbb\xbfexport ID='001' # id\r\nEMPTY=\r\n")
     (work / "a.ini").write_text("x=1\n[接続] ; test\nurl=https://a/#b ; comment\n")
     (work / "a.toml").write_text('[[item]]\nx = 0xFF\nday = 2026-12-30\n')
-    out = run(r'''取り込む "hajimu_config" として C
+    out = run(r'''取り込む "./hajimu_config.hjp" として C
 変数 y = C["load"]("sample.yml")
 表示(y["ユーザー"][0]["名前"])
 表示(y["ユーザー"][0]["active"])
@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory(dir=root) as folder:
 dates = [2024-02-29, 12:34:56.123456789, 2024-02-29T12:34:56, 2024-02-29T12:34:56+09:00, "2024-02-29"]
 """)
     (work/"multi.yml").write_text("---\na: 1\n...\n---\n[2,3]\n---\n---\n終わり\n")
-    out = run('''取り込む "hajimu_config" として C
+    out = run('''取り込む "./hajimu_config.hjp" として C
 変数 typed = C["形式読込"]("dates.toml","toml-typed")
 表示(C["write"]("copy.toml","toml-typed",typed))
 変数 dates = C["read"]("copy.toml","toml-typed")["run"]["dates"]
@@ -93,25 +93,30 @@ dates = [2024-02-29, 12:34:56.123456789, 2024-02-29T12:34:56, 2024-02-29T12:34:5
              'stringify("env",{"x y":1})']
     for case in cases:
         name, args = case.replace("\n", "\\n").split("(", 1)
-        out = run(f'''取り込む "hajimu_config" として C
+        out = run(f'''取り込む "./hajimu_config.hjp" として C
 表示(is_null(C["{name}"]({args}))
 表示(C["エラー情報"]()[0])
 表示(C["last_error"]())''')
         assert out[:2] == ["真",package] and out[2] and "secret" not in out[2], (case,out)
     assert (work/"a.ini").read_text().startswith("x=1\n")
-    out = run('''取り込む "hajimu_config" として C
+    out = run('''取り込む "./hajimu_config.hjp" として C
 表示(C["parse"]("yaml","id: '18446744073709551616'")["id"])
 表示(C["parse"]("yaml","id: 001")["id"])''')
     assert out==["18446744073709551616","001"], out
     (work/"limit.ini").write_bytes(b";" + b"x" * (8*1024*1024-1))
-    assert run('取り込む "hajimu_config" として C\n表示(is_null(C["load"]("limit.ini")))') == ["偽"]
+    assert run('取り込む "./hajimu_config.hjp" として C\n表示(is_null(C["load"]("limit.ini")))') == ["偽"]
     with (work/"limit.ini").open("ab") as f:
         f.write(b"x")
-    assert run('取り込む "hajimu_config" として C\n表示(is_null(C["load"]("limit.ini")))') == ["真"]
-    (work/"linked.ini").symlink_to("a.ini")
-    os.mkfifo(work/"pipe.ini")
+    assert run('取り込む "./hajimu_config.hjp" として C\n表示(is_null(C["load"]("limit.ini")))') == ["真"]
+    if os.name == "nt":
+        # No elevation or Developer Mode required.
+        (work/"linked.ini").mkdir()
+        (work/"pipe.ini").mkdir()
+    else:
+        (work/"linked.ini").symlink_to("a.ini")
+        os.mkfifo(work/"pipe.ini")
     before = (work/"a.ini").read_bytes()
-    out = run('''取り込む "hajimu_config" として C
+    out = run('''取り込む "./hajimu_config.hjp" として C
 表示(C["新規保存"](".env",{"ID":"001"}))
 表示(is_null(C["save_new"](".env",{"ID":"002"})))
 表示(C["load"](".env")["ID"])
@@ -124,13 +129,20 @@ dates = [2024-02-29, 12:34:56.123456789, 2024-02-29T12:34:56, 2024-02-29T12:34:5
 表示(is_null(C["save_new"]("bad.env",{"A-B":1})))
 表示(is_null(C["save_new"]("bad.env",{"9NAME":1})))''')
     assert out == ["真","真","001","真","真","2"]+["真"]*5, out
-    assert (work/"linked.ini").is_symlink() and (work/"a.ini").read_bytes()==before
-    assert (work/"pipe.ini").is_fifo() and not (work/"bad.env").exists()
-    assert not ((work/".env").stat().st_mode & 0o077)
+    assert (work/"a.ini").read_bytes()==before and not (work/"bad.env").exists()
+    if os.name != "nt":
+        assert (work/"linked.ini").is_symlink() and (work/"pipe.ini").is_fifo()
+        assert not ((work/".env").stat().st_mode & 0o077)
+    out = run('''取り込む "./hajimu_config.hjp" として C
+表示(C["save"]("設定.ini",{"値":"日本語"}))
+表示(C["load"]("設定.ini")["値"])
+表示(C["save"]("設定.ini",{"値":"変更"}))
+表示(C["load"]("設定.ini")["値"])''')
+    assert out == ["真","日本語","真","変更"], out
 
     def create_once(i):
         path = work / f"create{i}.jp"
-        path.write_text(f'''取り込む "hajimu_config" として C
+        path.write_text(f'''取り込む "./hajimu_config.hjp" として C
 表示(is_null(C["save_new"]("once.env",{{"ID":{i}}})))''')
         return subprocess.check_output([exe,path.name],cwd=work,text=True,timeout=15).strip()
 
