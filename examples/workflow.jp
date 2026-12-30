@@ -1,0 +1,41 @@
+取り込む "./hajimu_config.hjp" として C
+
+変数 base = {"配信":{"ポート":8080,"台数":1},"内部メモ":"見本"}
+変数 current = C["パス設定"](base,["配信","台数"],3)
+変数 proposed = C["パス設定"](base,["配信","ポート"],8443)
+変数 conflicts = C["競合一覧"](base,current,proposed)
+if is_null(conflicts):
+    throw C["エラー"]()
+end
+if 長さ(conflicts) > 0:
+    throw "設定の競合を確認してください"
+end
+変数 merged = C["三者統合"](base,current,proposed)
+if is_null(merged):
+    throw C["エラー"]()
+end
+変数 summary = C["変更概要"](current,merged)
+if is_null(summary):
+    throw C["エラー"]()
+end
+表示(長さ(summary))
+変数 changes = C["差分"](current,merged)
+if is_null(changes):
+    throw C["エラー"]()
+end
+変数 rules = [{"path":["配信","ポート"],"type":"整数","min":1,"max":65535}]
+変数 ready = C["一括変更"](current,changes,rules)
+if is_null(ready):
+    throw C["エラー"]()
+end
+変数 clean = C["項目除外"](ready,["内部メモ"])
+if is_null(clean):
+    throw C["エラー"]()
+end
+変数 shared = C["選択出力"]("yaml",clean,[["配信","ポート"],["配信","台数"]])
+if is_null(shared):
+    throw C["エラー"]()
+end
+変数 published = C["解析"]("yaml",shared)
+表示(published["配信"]["ポート"])
+表示(published["配信"]["台数"])

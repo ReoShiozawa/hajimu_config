@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "name": "hajimu_config",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "設定ファイルの読み書き",
   "author": "Reo Shiozawa",
   "license": "MIT",

@@ -1,0 +1,29 @@
+取り込む "./hajimu_config.hjp" として C
+
+変数 draft = {"配信":{"ポート":70000,"方式":"仮","宛先":["東","旧"]}}
+変数 port = {"path":["配信","ポート"],"type":"整数","min":1,"max":65535}
+変数 mode = {"path":["配信","方式"],"type":"文字列","enum":["通常","保守"]}
+変数 peers = {"path":["配信","宛先"],"type":"配列","min_length":1,"items":"文字列"}
+変数 rules = [port,mode,peers]
+変数 issues = C["制約違反"](draft,rules)
+if is_null(issues):
+    throw C["エラー"]()
+end
+表示(長さ(issues))
+
+変数 local = C["パス削除"](draft,["配信","宛先",1])
+if is_null(local):
+    throw C["エラー"]()
+end
+変数 candidate = C["パス設定"](local,["配信","宛先",1],"西")
+if is_null(candidate):
+    throw C["エラー"]()
+end
+変数 changes = [["設定",["配信","ポート"],8443],["設定",["配信","方式"],"通常"]]
+変数 ready = C["一括変更"](candidate,changes,rules)
+if is_null(ready):
+    throw C["エラー"]()
+end
+表示(ready["配信"]["ポート"])
+表示(ready["配信"]["宛先"][1])
+表示(draft["配信"]["宛先"][1])

@@ -1,8 +1,15 @@
 # hajimu_config
 
+## v0.2.0 の新機能
+
+[差分・競合の確認、三者統合、項目除外と選択出力](examples/workflow.jp) を追加しました。
+型付き取得、既定値、項目の制約と一括変更にも対応します。
+
+新機能はこのディレクトリで `make` を実行し、`取り込む "./hajimu_config.hjp" として P` で試せます。
+
 ## 公式パッケージの導入
 
-v0.1.1 の対象は macOS arm64、Linux x64（Ubuntu 24.04）、Windows x64（MSYS2 UCRT64）です。はじむ v1.6.0 を使用します。
+v0.2.0 の対象は macOS arm64、Linux x64（Ubuntu 24.04）、Windows x64（MSYS2 UCRT64）です。はじむ v1.6.0 を使用します。
 新しいプロジェクトでは最初に `nihongo pkg init` を実行します。
 
 ```sh
@@ -54,6 +61,20 @@ end
 |形式新規保存 / write_new|path, format, data|形式指定で新規保存|
 |解析 / parse|format, text|文字列から辞書または配列|
 |文字列化 / stringify|format, data|設定文字列|
+|重ね合わせ / overlay|base, overrides|辞書を再帰的に統合した新しい辞書|
+|型指定取得 / get_typed|data, path, type|指定した型の必須値|
+|既定値取得 / get_or|data, path, type, fallback|指定した型の値、未定義なら同じ型の既定値|
+|検証 / validate|data, rules|全規則を満たせば真。違反・規則不正は null|
+|パス設定 / set_path|data, path, value|指定した値を設定した新しい辞書または配列|
+|パス削除 / remove_path|data, path|指定した項目を削除した新しい辞書または配列|
+|制約違反 / schema_errors|data, schema|違反をまとめた配列。適合時は空配列。規則不正は null|
+|一括変更 / apply_changes|data, changes, schema|変更後の全制約に適合した新しい設定。失敗は null|
+|差分 / diff|before, after|`apply_changes` に渡せる変更列|
+|変更概要 / diff_summary|before, after|値を含めず操作・パス・変更前後の型を列挙|
+|競合一覧 / merge_conflicts|base, current, proposed|自動統合できないパスの配列|
+|三者統合 / merge_three_way|base, current, proposed|独立した変更を統合した新しい設定。競合は null|
+|項目除外 / omit_keys|data, keys|指定したキーを全階層から除いた新しい設定|
+|選択出力 / stringify_selected|format, data, paths|指定した値だけを元の階層で文字列化|
 
 形式は toml、yaml / yml、ini、env / dotenv。ファイル名 .env と .env.local 等も判定。
 UTF-8、最大8 MiB、NUL不可。重複キーはエラー。保存は同じディレクトリの
@@ -79,6 +100,142 @@ YAMLで整数として読み込める範囲は ±9007199254740991 です。長�
 - INI / .env: 読込値はすべて文字列。引用なしの行内コメントは空白の後から。単引用符はリテラル、二重引用符はJSONエスケープ。物理行をまたぐ引用は不可。保存時は数値・真偽値も受け付けます。
 
 `../../../jp/nihongo examples/quickstart.jp` はカレントの example.toml を置換します。
+
+## 設定の重ね合わせと起動時の検証
+
+```text
+取り込む "hajimu_config" として C
+変数 base = {"api":{"host":"localhost","port":8080,"peers":["a","b"]}}
+変数 local = C["解析"]("yaml", "api: {port: 8443, peers: [local]}")
+if is_null(local):
+    throw C["エラー"]()
+end
+変数 cfg = C["重ね合わせ"](base, local)
+if is_null(cfg):
+    throw C["エラー"]()
+end
+変数 rules = [[["api","host"],"文字列"], [["api","port"],"整数"], [["api","peers",0],"string"]]
+if is_null(C["検証"](cfg, rules)):
+    throw C["エラー"]()
+end
+表示(C["型指定取得"](cfg, ["api","host"], "string"))
+表示(C["get_typed"](cfg, ["api","peers",0], "文字列"))
+表示(C["既定値取得"](cfg, ["api","timeout"], "整数", 30))
+```
+
+結果は `localhost`、`local`、`30`。入力は変更しません。両方が辞書の箇所だけ
+再帰的に統合し、それ以外は右側で置換します。配列は連結せず、null はキーを
+削除せず値として残します。`toml-typed` の日時も通常の辞書として扱います。
+
+- 取得・検証の起点は辞書か配列です。パスは最大64段、`[]` は起点そのものです。
+  文字列はキー（`"a.b"` も1キー）、0以上の整数は配列の添字で、0から数えます。
+- 型名は `文字列 / string`、`数値 / number`、`整数 / integer`（±9007199254740991以内）、
+  `真偽値 / bool`、`配列 / array`、`辞書 / dict`。暗黙の型変換はありません。
+  例として、INI の `"80"` は文字列であり、整数の検証には通りません。
+- `get_or` はキーの欠落・配列の範囲外だけを補います。明示的な null、途中の構造違い、
+  不正な添字、型違いはエラーです。既定値も使用の有無にかかわらず型を検査します。
+- `validate` は `[パス, 型名]` を1～1024件、順番に検査します。最初に失敗した
+  規則の番号（1始まり）をエラーに含め、キーや値は表示しません。未指定のキーは許容します。
+  値の範囲や配列全体の要素型を検査する場合は次の `schema_errors` を使います。
+
+## 制約の確認と一括変更
+
+パッケージ直下で `make` 後、`../../../jp/nihongo examples/advanced.jp` を実行します。
+[応用例](examples/advanced.jp) は配信設定の違反を列挙し、宛先を入れ替えてからポートと
+方式を一緒に修正します。出力は `2`、`8443`、`西`、`旧`。ファイルは作成しません。
+
+```text
+取り込む "./hajimu_config.hjp" として C
+変数 draft = {"server":{"port":0,"debug":真}}
+変数 port = {"path":["server","port"],"type":"整数","min":1,"max":65535}
+変数 mode = {"path":["server","debug"],"type":"bool","required":偽,"enum":[偽]}
+変数 issues = C["制約違反"](draft,[port,mode])
+if is_null(issues):
+    throw C["エラー"]()
+end
+表示(長さ(issues))
+変数 edits = [["set",["server","port"],443],["remove",["server","debug"]]]
+変数 ready = C["一括変更"](draft,edits,[port,mode])
+if is_null(ready):
+    throw C["エラー"]()
+end
+表示(ready["server"]["port"])
+```
+
+`schema` は規則辞書の配列（1～1024件）。`validate` 用の2要素配列とは異なります。
+各規則の `path` と `type` は必須で、パスと型名は `get_typed` と共通です。
+規則を指定していない項目は許容します。制約名の誤記、対象型と合わない制約、
+逆転した範囲は規則自体のエラーです。
+
+|制約|意味|
+|---|---|
+|`required`|真偽値。省略時は真。偽で許すのは欠落だけで、明示的な null や途中の型違いは違反|
+|`min` / `max`|数値・整数の下限と上限。端点を含む|
+|`min_length` / `max_length`|0以上の整数。文字列は Unicode コードポイント数、配列は要素数、辞書はキー数。端点を含む|
+|`enum`|文字列・数値・整数・真偽値の同じ型の候補を1～256件。暗黙の型変換なし|
+|`items`|配列の各要素に要求する型名。例: `"items":"文字列"`。空配列を拒む場合は `"min_length":1` も指定|
+
+`schema_errors` は規則順に `{"rule":1,"code":"min","message":"下限未満です"}`
+のような辞書を返します。規則番号は1始まりです。`code` は制約名または
+`type`（型違い）、`structure`（途中の構造違い）です。`items` は最初の不一致だけを
+0始まりの `index` 付きで報告します。設定のキーや値を報告に含めません。
+
+- 更新・削除パスは1～64段で、親は存在している必要があります。辞書ではキーを
+  追加・置換でき、配列では添字が長さと同じ場合だけ末尾に追加できます。
+  存在しない項目の削除はエラーです。配列を削除すると後続の添字が詰まります。
+- `apply_changes` は `["設定",path,value]` または `["削除",path]` を0～1024件、
+  順番に適用します。`set` / `remove` も使えます。最後にだけ制約を検査し、
+  失敗すると最初の変更番号または規則番号を `last_error` で確認できます。
+  どの操作も入力を変更せず、途中の結果は返しません。保存は別途 `save` 等で行います。
+
+## 設定変更のレビューと共有
+
+パッケージ直下で `make` 後に `../../../jp/nihongo examples/workflow.jp` を実行します。
+[実行例](examples/workflow.jp) は同じ設定を元に片方で台数、もう片方でポートを変え、
+競合確認、統合、差分の検証・適用、共有用 YAML の出力と再解析を行います。
+出力は変更数 `1`、ポート `8443`、台数 `3`。ファイルは作成しません。
+
+```text
+取り込む "./hajimu_config.hjp" として C
+変数 old = {"api":{"port":80,"memo":"見本"}}
+変数 nextCfg = C["パス設定"](old,["api","port"],443)
+変数 overview = C["変更概要"](old,nextCfg)
+if is_null(overview):
+    throw C["エラー"]()
+end
+表示(overview[0]["op"])
+表示(C["選択出力"]("yaml",nextCfg,[["api","port"]]))
+```
+
+### 差分と統合
+
+- どの操作も入力は変更しません。比較・統合する設定の起点は同じ型の辞書同士または
+  配列同士です。`diff` は辞書をキー、配列を添字で比較します。配列の削除は末尾から、
+  追加は先頭側から順に実行できる変更列です。移動の検出や最短手順の保証はありません。
+  `C["一括変更"](before, changes, rules)` に渡して最終状態を検査できます。
+  逆向きの変更列は `C["差分"](after,before)` です。適用先は比較時と同じ設定にしてください。
+- `diff_summary` の要素は `op`（add / remove / replace）、`path`、`before_type`、
+  `after_type` です。型は dict / array / string / number / bool / null で、欠落は missing。
+  `diff` は新しい値を含むので、レビュー記録には概要を使用してください。
+  概要や競合一覧にもキー名・添字は含まれます。
+- `base` は共通の元設定、`current` は現在の設定、`proposed` は変更案です。
+  一方のみの変更や双方が同じ変更をした場合はその結果を採用し、辞書同士の独立した
+  変更は再帰的に統合します。同じ項目への異なる変更、削除と変更の競合は自動解決しません。
+  配列は一単位として扱い、双方が異なる変更を加えた場合は配列全体のパスを報告します。
+  競合なしは `[]`、起点自体の競合は `[[]]`。統合に失敗しても部分結果は返しません。
+- 差分・概要・競合一覧は各1024件、出力パス中のキー名は合計8 MiBまで。
+  最終的な設定の保存や適用先との排他制御は呼び出し側で行います。
+
+### 共有範囲の指定
+
+- `omit_keys` は空でないキー名を1～1024件指定します。配列内の辞書にも適用し、
+  ASCII 英字の大小を区別せず一致するキーと値全体を除きます。未指定のキーや
+  文字列の一部は変更しないため、未知の項目を含む設定の共有には `stringify_selected` を使います。
+- `stringify_selected` は辞書から許可したパスだけを取り出します。キー名は完全一致で、
+  1～64段の文字列パスを1～1024件指定します。指定先が欠落、辞書、配列の場合や
+  配列添字の指定はエラーです。新しい項目を自動的に含めることはありません。
+  出力形式は `stringify` と同じ制限を受けます（起点が辞書のため yaml-all は不可）。
+  許可した値自体の内容は検査しません。
 
 ## 日時と複数文書
 

@@ -1,6 +1,8 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include "bridge.hpp"
+#include "schema.hpp"
+#include "review.hpp"
 #include "output.hpp"
 #include "toml.hpp"
 #include "yaml_reader.hpp"
@@ -50,6 +52,168 @@ Value result(const Json& j){
         d.values[d.length++]=result(x);
     }
     return v;
+}
+
+// 辞書同士だけを再帰的に統合する。配列や null は削除指示ではなく値として扱う。
+void mergeSettings(Json& base,Json& overrides){
+    for(auto& [key,value]:overrides.items()){
+        auto& old=base[key];
+        if(old.is_object() && value.is_object()) mergeSettings(old,value);
+        else old=std::move(value);
+    }
+}
+Value overlay(int,Args a){
+    check(a[0].type==VALUE_DICT && a[1].type==VALUE_DICT,"上書きには辞書が2つ必要です");
+    Json base=convert(a[0]),overrides=convert(a[1]);
+    mergeSettings(base,overrides);
+    return result(base);
+}
+
+void checkRoot(const Value& v){
+    check(v.type==VALUE_DICT || v.type==VALUE_ARRAY,"設定には辞書または配列が必要です");
+}
+// 入力は借用し、返す部分だけを複製する。
+const Value* lookup(const Value& data,const Value& path){
+    int count=len(path);
+    check(count<=64,"パスは64段までです");
+    const Value* current=&data;
+    // 未定義でも後続のパス要素を検査し、指定ミスを既定値で隠さない。
+    for(int i=0;i<count;i++){
+        auto& step=at(path,i);
+        if(step.type==VALUE_STRING){
+            string key=str(step);
+            if(!current) continue;
+            check(current->type==VALUE_DICT,"パスの途中に辞書が必要です");
+            auto& dict=current->dict;
+            current=nullptr;
+            for(int j=0;j<dict.length;j++){
+                if(key==dict.keys[j]){
+                    current=&dict.values[j];
+                    break;
+                }
+            }
+        }else{
+            int index=integer(step);
+            if(!current) continue;
+            check(current->type==VALUE_ARRAY,"パスの途中に配列が必要です");
+            current=index<len(*current)?&at(*current,index):nullptr;
+        }
+    }
+    return current;
+}
+void checkType(const Value& value,const string& type){
+    bool ok=false;
+    switch(schema::kind(type)){
+    case schema::Kind::Text: ok=value.type==VALUE_STRING;break;
+    case schema::Kind::Number: ok=value.type==VALUE_NUMBER && isfinite(value.number);break;
+    case schema::Kind::Integer:
+        ok=value.type==VALUE_NUMBER && abs(value.number)<=9007199254740991. && trunc(value.number)==value.number;
+        break;
+    case schema::Kind::Bool: ok=value.type==VALUE_BOOL;break;
+    case schema::Kind::Array: ok=value.type==VALUE_ARRAY;break;
+    case schema::Kind::Dict: ok=value.type==VALUE_DICT;break;
+    }
+    check(ok,"設定値の型が一致しません");
+}
+Value getTyped(int n,Args a){
+    checkRoot(a[0]);
+    const Value* value=lookup(a[0],a[1]);
+    auto type=str(a[2]);
+    if(n==4){
+        checkType(a[3],type);
+        if(!value) return result(convert(a[3]));
+    }
+    check(value,"必須の設定項目がありません");
+    checkType(*value,type);
+    return result(convert(*value));
+}
+Value validateSettings(int,Args a){
+    checkRoot(a[0]);
+    int count=len(a[1]);
+    check(count>=1 && count<=1024,"検証規則は1～1024件必要です");
+    for(int i=0;i<count;i++){
+        try{
+            auto& rule=at(a[1],i);
+            check(len(rule)==2,"規則にはパスと型名が必要です");
+            auto value=lookup(a[0],at(rule,0));
+            check(value,"必須の設定項目がありません");
+            checkType(*value,str(at(rule,1)));
+        }catch(const runtime_error& e){
+            // 設定値やキーはエラーに含めない。
+            throw runtime_error("検証規則"+to_string(i+1)+": "+e.what());
+        }
+    }
+    return hajimu_bool(true);
+}
+
+Value editPath(int n,Args a){
+    checkRoot(a[0]);
+    Json data=convert(a[0]);
+    schema::edit(data,a[1],n==3?&a[2]:nullptr);
+    return result(data);
+}
+Value schemaErrors(int,Args a){
+    checkRoot(a[0]);
+    Json data=convert(a[0]);
+    return result(schema::errors(data,a[1]));
+}
+Value applyChanges(int,Args a){
+    checkRoot(a[0]);
+    int count=len(a[1]);
+    check(count<=1024,"変更は1024件までです");
+    // 作業用の複製だけに適用し、最終状態が制約を満たした場合のみ返す。
+    Json data=convert(a[0]);
+    for(int i=0;i<count;i++){
+        try{
+            auto& change=at(a[1],i);
+            auto op=str(at(change,0));
+            bool put=op=="set" || op=="設定";
+            check((put || op=="remove" || op=="削除") && len(change)==(put?3:2),"変更の指定が不正です");
+            schema::edit(data,at(change,1),put?&at(change,2):nullptr);
+        }catch(const runtime_error& e){
+            throw runtime_error("変更"+to_string(i+1)+": "+e.what());
+        }
+    }
+    auto issues=schema::errors(data,a[2]);
+    if(!issues.empty()){
+        auto& first=issues.front();
+        throw runtime_error("制約規則"+to_string(first["rule"].get<int>())+": "+first["message"].get<string>());
+    }
+    return result(data);
+}
+
+template<bool summary>
+Value difference(int,Args a){
+    checkRoot(a[0]);
+    check(a[0].type==a[1].type,"差分元と差分先の最上位の型が違います");
+    Json before=convert(a[0]),after=convert(a[1]);
+    review::Report report;
+    report.compare(&before,&after,summary);
+    return result(report.rows);
+}
+template<bool inspect>
+Value mergeThree(int,Args a){
+    checkRoot(a[0]);
+    check(a[0].type==a[1].type && a[0].type==a[2].type,"統合対象の最上位の型が違います");
+    Json base=convert(a[0]),current=convert(a[1]),proposed=convert(a[2]);
+    review::Report report;
+    auto merged=report.merge(&base,&current,&proposed,inspect);
+    if(inspect) return result(report.rows);
+    return result(merged.value());
+}
+Value omitKeys(int,Args a){
+    checkRoot(a[0]);
+    int count=len(a[1]);
+    check(count>=1 && count<=1024,"除外キーは1～1024件必要です");
+    set<string> keys;
+    for(int i=0;i<count;i++){
+        auto key=str(at(a[1],i));
+        check(!key.empty(),"空の除外キーは使えません");
+        keys.insert(review::fold(key));
+    }
+    Json data=convert(a[0]);
+    review::omit(data,keys);
+    return result(data);
 }
 
 Json fromToml(const toml::node& node,bool typed,int depth=0){
@@ -157,8 +321,7 @@ Value decode(const string& fmt,string s){
     (void)j.dump();
     return result(j);
 }
-string encode(const string& fmt,const Value& v){
-    Json j=convert(v);
+string encodeJson(const string& fmt,const Json& j){
     if(fmt=="yaml-all") check(j.is_array(),"文書配列が必要です");
     else check(j.is_object() || (fmt=="yaml" && j.is_array()),"辞書が必要です");
     string out;
@@ -174,6 +337,13 @@ string encode(const string& fmt,const Value& v){
     else out=writeLines(j,fmt=="env");
     check(out.size()<=maxSize,"8 MiB超過");
     return out;
+}
+string encode(const string& fmt,const Value& v){return encodeJson(fmt,convert(v));}
+Value stringifySelected(int,Args a){
+    auto fmt=formatName(str(a[0]));
+    check(a[1].type==VALUE_DICT,"選択出力には辞書が必要です");
+    auto selected=review::select(convert(a[1]),a[2]);
+    return textValue(encodeJson(fmt,selected));
 }
 Value parseText(int,Args a){return decode(formatName(str(a[0])),str(a[1]));}
 Value dumpText(int,Args a){return textValue(encode(formatName(str(a[0])),a[1]));}
@@ -225,6 +395,13 @@ Value saveFile(int n,Args a){
 }
 }
 PLUGIN("hajimu_config",
+    API("重ね合わせ","overlay",overlay,2), API("検証","validate",validateSettings,2),
+    API("型指定取得","get_typed",getTyped,3), API("既定値取得","get_or",getTyped,4),
+    API("パス設定","set_path",editPath,3), API("パス削除","remove_path",editPath,2),
+    API("制約違反","schema_errors",schemaErrors,2), API("一括変更","apply_changes",applyChanges,3),
+    API("差分","diff",difference<false>,2), API("変更概要","diff_summary",difference<true>,2),
+    API("競合一覧","merge_conflicts",mergeThree<true>,3), API("三者統合","merge_three_way",mergeThree<false>,3),
+    API("項目除外","omit_keys",omitKeys,2), API("選択出力","stringify_selected",stringifySelected,3),
     API("解析","parse",parseText,2), API("文字列化","stringify",dumpText,2),
     API("読む","load",loadFile,1), API("保存","save",saveFile<true>,2),
     API("形式読込","read",loadFile,2), API("形式保存","write",saveFile<true>,3),
