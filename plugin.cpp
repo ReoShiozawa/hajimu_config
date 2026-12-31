@@ -305,7 +305,7 @@ string infer(const string& path){
     if(name==".env" || name.rfind(".env.",0)==0) return "env";
     return formatName(p.extension().u8string());
 }
-Value decode(const string& fmt,string s){
+Json decodeJson(const string& fmt,string s){
     check(s.size()<=maxSize && s.find('\0')==string::npos,"8 MiB超過またはNUL");
     if(s.rfind("\xef\xbb\xbf",0)==0) s.erase(0,3);
     Json j;
@@ -319,8 +319,9 @@ Value decode(const string& fmt,string s){
     check(j.is_structured(),"最上位は辞書または配列が必要です");
     validate(j);
     (void)j.dump();
-    return result(j);
+    return j;
 }
+Value decode(const string& fmt,string s){return result(decodeJson(fmt,std::move(s)));}
 string encodeJson(const string& fmt,const Json& j){
     if(fmt=="yaml-all") check(j.is_array(),"文書配列が必要です");
     else check(j.is_object() || (fmt=="yaml" && j.is_array()),"辞書が必要です");
@@ -347,9 +348,7 @@ Value stringifySelected(int,Args a){
 }
 Value parseText(int,Args a){return decode(formatName(str(a[0])),str(a[1]));}
 Value dumpText(int,Args a){return textValue(encode(formatName(str(a[0])),a[1]));}
-Value loadFile(int n,Args a){
-    string path=str(a[0]);
-    string fmt=n==1?infer(path):formatName(str(a[1]));
+Json loadJson(const string& path,const string& fmt){
     // Validate the actual descriptor as well as the path before reading.
     check(fs::is_regular_file(fs::u8path(path)),"通常ファイルが必要です");
 #ifdef _WIN32
@@ -378,7 +377,10 @@ Value loadFile(int n,Args a){
         check(size_t(size)<=maxSize-s.size(),"8 MiB超過");
         s.append(buf,size_t(size));
     }
-    return decode(fmt,std::move(s));
+    return decodeJson(fmt,std::move(s));
+}
+Value loadFile(int n,Args a){
+    string path=str(a[0]);return result(loadJson(path,n==1?infer(path):formatName(str(a[1]))));
 }
 template<bool replace>
 Value saveFile(int n,Args a){
@@ -393,8 +395,34 @@ Value saveFile(int n,Args a){
     // Publish without replacement even if another writer created the target.
     return out.finish(replace);
 }
+void validateSchema(Json& data,const Value& rules){
+    check(data.is_object(),"設定は辞書が必要です");
+    auto issues=schema::errors(data,rules);
+    if(!issues.empty()){
+        auto& first=issues.front();
+        // 内容やキー名はエラーに漏らさない。
+        throw runtime_error("制約規則"+to_string(first["rule"].get<int>())+": "+first["message"].get<string>());
+    }
+}
+Value loadChecked(int,Args a){
+    auto path=str(a[0]);auto data=loadJson(path,infer(path));validateSchema(data,a[1]);return result(data);
+}
+template<bool replace> Value saveChecked(int,Args a){
+    auto path=str(a[0]);auto fmt=infer(path);
+    checkRoot(a[1]);auto data=convert(a[1]);validateSchema(data,a[2]);
+    auto bytes=encodeJson(fmt,data);
+    // 保存形式で型や値が変わらないかを検査する。成功するまで書込先に一切触れない。
+    auto reopened=decodeJson(fmt,bytes);validateSchema(reopened,a[2]);
+    check(reopened==data,"保存形式によって設定内容が変化します");
+    auto status=fs::symlink_status(fs::u8path(path));
+    check(!fs::exists(status)||(replace&&fs::is_regular_file(status)),"設定保存先が不正です");
+    Output out(path);out.append(bytes.data(),bytes.size());return out.finish(replace);
+}
 }
 PLUGIN("hajimu_config",
+    API("検証読込","load_checked",loadChecked,2),
+    API("検証保存","save_checked",saveChecked<true>,3),
+    API("検証新規保存","save_checked_new",saveChecked<false>,3),
     API("重ね合わせ","overlay",overlay,2), API("検証","validate",validateSettings,2),
     API("型指定取得","get_typed",getTyped,3), API("既定値取得","get_or",getTyped,4),
     API("パス設定","set_path",editPath,3), API("パス削除","remove_path",editPath,2),
