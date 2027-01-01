@@ -21,3 +21,5 @@ $(TARGET): plugin.cpp $(wildcard *.hpp *.h) Makefile
 test: all
 	python3 -X utf8 tests/regression.py "$(HAJIMU)"
 	python3 -X utf8 tests/checked.py "$(HAJIMU)"
+
+	python3 -X utf8 tests/revisions.py "$(HAJIMU)"
