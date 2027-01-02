@@ -418,8 +418,75 @@ template<bool replace> Value saveChecked(int,Args a){
     check(!fs::exists(status)||(replace&&fs::is_regular_file(status)),"設定保存先が不正です");
     Output out(path);out.append(bytes.data(),bytes.size());return out.finish(replace);
 }
+
+// 専用の設定履歴ディレクトリを使う。既存ファイルの書換えは行わない。
+// 同じ世代の同時保存は create-only publish の勝者だけが成功する。
+constexpr int maxRevisions=4096;
+fs::path revisionDir(const Value& v){
+    auto root=fs::u8path(str(v));
+    check(fs::is_directory(fs::symlink_status(root)),"設定履歴の専用ディレクトリが必要です");
+    return root;
+}
+fs::path revisionPath(const fs::path& root,int n){
+    return root/("revision-"+to_string(n)+".yaml");
+}
+int revisionHead(const fs::path& root){
+    // 件数と名前を制限し、欠番や既存の非通常ファイルを見逃さない。
+    vector<bool> seen(maxRevisions+1,false);
+    int head=0,count=0,entries=0;
+    for(const auto& e:fs::directory_iterator(root)){
+        check(++entries<=maxRevisions+64,"設定履歴の件数上限です");
+        auto name=e.path().filename().u8string();
+        if(name.rfind(".hjp-",0)==0) continue; // 別保存処理の非公開一時ファイル
+        constexpr size_t prefix=9;
+        check(name.rfind("revision-",0)==0 && name.size()>prefix+5 &&
+              name.substr(name.size()-5)==".yaml","専用ディレクトリに不明な項目があります");
+        auto digits=name.substr(prefix,name.size()-prefix-5);
+        check(digits.size()<=4 && digits.front()!='0' &&
+              all_of(digits.begin(),digits.end(),[](char c){return c>='0'&&c<='9';}),
+              "履歴の名前が不正です");
+        int n=stoi(digits);
+        check(n<=maxRevisions&&!seen[n]&&fs::is_regular_file(e.symlink_status()),"履歴の項目が不正です");
+        seen[n]=true;head=max(head,n);++count;
+    }
+    check(count==head,"設定履歴に欠番があります");
+    return head;
+}
+Json verifiedRevision(const fs::path& root,int n,const Value& rules){
+    auto path=revisionPath(root,n);
+    check(fs::is_regular_file(fs::symlink_status(path)),"履歴ファイルが不正です");
+    auto doc=loadJson(path.u8string(),"yaml");
+    check(doc.is_object()&&doc.size()==2&&doc.contains("generation")&&doc.contains("data")&&
+          doc["generation"].is_number_integer()&&doc["generation"]==n,
+          "履歴世代が一致しません");
+    validateSchema(doc["data"],rules);
+    return doc;
+}
+Value revisionRead(int,Args a){
+    auto root=revisionDir(a[0]);auto n=integer(a[1],0,maxRevisions);
+    auto head=revisionHead(root);
+    if(n==0)n=head;
+    check(n>0&&n<=head,"指定履歴がありません");
+    return result(verifiedRevision(root,n,a[2]));
+}
+Value revisionCommit(int,Args a){
+    auto root=revisionDir(a[0]);auto expected=integer(a[1],0,maxRevisions-1);
+    check(revisionHead(root)==expected,"設定履歴の世代が競合しました");
+    if(expected>0)(void)verifiedRevision(root,expected,a[3]);
+    auto data=convert(a[2]);validateSchema(data,a[3]);
+    Json doc={{"generation",expected+1},{"data",data}};
+    auto bytes=encodeJson("yaml",doc);
+    check(decodeJson("yaml",bytes)==doc,"保存形式によって設定内容が変化します");
+    // 同じ世代は上書きせず、途中失敗時も旧世代はそのまま。
+    Output out(revisionPath(root,expected+1).u8string());
+    out.append(bytes.data(),bytes.size());
+    out.finish(false);
+    return hajimu_number(expected+1);
+}
 }
 PLUGIN("hajimu_config",
+    API("設定履歴読込","revision_read",revisionRead,3),
+    API("設定履歴保存","revision_commit",revisionCommit,4),
     API("検証読込","load_checked",loadChecked,2),
     API("検証保存","save_checked",saveChecked<true>,3),
     API("検証新規保存","save_checked_new",saveChecked<false>,3),
